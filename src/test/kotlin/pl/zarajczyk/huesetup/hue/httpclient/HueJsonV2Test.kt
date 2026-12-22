@@ -2,6 +2,8 @@ package pl.zarajczyk.huesetup.hue.httpclient
 
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import pl.zarajczyk.huesetup.hue.apiclient.Reference
+import pl.zarajczyk.huesetup.hue.apiclient.RType
 
 class HueJsonV2Test {
 
@@ -17,6 +19,14 @@ class HueJsonV2Test {
 
         // then
         output.test shouldBe "abc"
+    }
+
+    @Test
+    fun `should parse a switch input configuration reference`() {
+        val response = """{"rid":"switch-input-id","rtype":"switch_input_configuration"}"""
+
+        json.v2Deserialize(response, Reference::class) shouldBe
+            Reference("switch-input-id", RType.switch_input_configuration)
     }
 
     @Test

@@ -75,7 +75,7 @@ data class LightV1Config(
     val archetype: String,
     val function: String,
     val direction: String,
-    val startup: LightV1ConfigStartup
+    val startup: LightV1ConfigStartup? = null
 )
 
 data class LightV1ConfigStartup(
