@@ -10,20 +10,10 @@ abstract class GroupsModule(private val client: HueHttpClient, val type: RType) 
     private fun update(id: String, group: GroupUpdate) = client.put<ModificationResponse>("/resource/$type/$id", group)
     fun delete(id: String) = client.delete<ModificationResponse>("/resource/$type/$id")
 
-    fun addChild(group: Group, ref: Reference) = update(
-        id = group.id,
-        group = GroupUpdate(
-            children = group.children + ref
-        )
-    )
-
-
-    fun removeChild(group: Group, ref: Reference) = update(
-        id = group.id,
-        group = GroupUpdate(
-            children = group.children - ref
-        )
-    )
+    fun replaceChildren(group: Group, children: List<Reference>) {
+        val response = update(group.id, GroupUpdate(children = children))
+        check(response.errors.isEmpty()) { "Bridge rejected the member update for $type ${group.id}" }
+    }
 
     fun create(name: String, type: RType, archetype: GroupArchetype) = create(
         GroupUpdate(

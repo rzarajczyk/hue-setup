@@ -34,7 +34,7 @@
 )
 ```
 
-- After deployment, verify the affected device names, group memberships, and automation rules on the bridge. A run can rename a light without correcting its membership in the same pass, so check both when the YAML changes both.
+- After deployment, verify the affected device names, group memberships, and automation rules on the bridge.
 
 ## Verified Constraints
 - The app is destructive. `README.md` explicitly warns it will destroy the current Hue configuration. Do not run it against a real bridge unless the user clearly wants that.
@@ -44,7 +44,7 @@
 - Hue API traffic uses both bridge APIs. V1 requests go to `/api/<token>...`. V2 requests go to `/clip/v2...` with header `hue-application-key: <token>`.
 
 ## Tests
-- `./gradlew test` currently exercises JSON/unit tests only.
+- `./gradlew test` runs local tests for JSON, HTTP error handling, and light synchronization without a real bridge.
 - Integration-style tests exist under `src/test/kotlin/pl/zarajczyk/huesetup/hue/...`, but several are fully commented out right now. Do not assume they provide coverage.
 - The integration test scaffold expects `HUE_IP` and `HUE_TOKEN` environment variables if those tests are ever re-enabled.
 

@@ -1,7 +1,5 @@
 package pl.zarajczyk.huesetup.managers
 
-import pl.zarajczyk.huesetup.configuration.ConfiguredGroupReference
-import pl.zarajczyk.huesetup.configuration.ConfiguredGroupReference.Companion.parseConfiguredGroupReference
 import pl.zarajczyk.huesetup.configuration.LightDefinition
 import pl.zarajczyk.huesetup.hue.apiclient.*
 import pl.zarajczyk.huesetup.hue.systemclient.HueSystemClient
@@ -9,11 +7,38 @@ import pl.zarajczyk.huesetup.hue.systemclient.HueSystemClient
 class LightV1ComparisonApplier(private val hue: HueSystemClient) :
     ComparisonApplier<LightDefinition, LightV1, LightStatus> {
 
-    private lateinit var lights: List<Light>
+    private val desiredMembers = mutableMapOf<Group, MutableSet<Reference>>()
 
     override fun begin() {
-        lights = hue.apiClient.lights.list()
+        desiredMembers.clear()
         hue.refresh()
+    }
+
+    override fun end() {
+        val rooms = desiredMembers.filterKeys { it.type == RType.room }
+        val zones = desiredMembers.filterKeys { it.type == RType.zone }
+
+        // Free devices from their old rooms before assigning them to new rooms.
+        val roomsAfterRemovals = rooms.mapValues { (room, members) ->
+            val retained = room.children.filter { it in members }
+            if (retained != room.children) updateMembers(hue.apiClient.rooms, room, retained)
+            retained
+        }
+        for ((room, members) in rooms) {
+            if (members != roomsAfterRemovals.getValue(room).toSet()) {
+                updateMembers(hue.apiClient.rooms, room, members.toList())
+            }
+        }
+        for ((zone, members) in zones) {
+            if (members != zone.children.toSet()) {
+                updateMembers(hue.apiClient.zones, zone, members.toList())
+            }
+        }
+    }
+
+    private fun updateMembers(module: GroupsModule, group: Group, children: List<Reference>) {
+        module.replaceChildren(group, children)
+        println("✔ Updated membership of ${group.type} ≪${group.metadata.name}≫")
     }
 
     override fun getExistingResources() = hue.apiClient.v1_lights.list().values.map { HueEntityWrapper(it.mac(), it) }
@@ -31,37 +56,20 @@ class LightV1ComparisonApplier(private val hue: HueSystemClient) :
         status: LightStatus,
         hueEntityWrapper: HueEntityWrapper<LightV1>
     ) {
-        when (status) {
-            is IncorrectName -> {
-                val expectedName = status.expectedName
-                print("Light ≪${definition.uid()}≫ (${definition.name}) is incorrect - expected name ≪$expectedName≫, actual ≪${hueEntityWrapper.entity.name}≫")
-                System.out.flush()
-                hue.apiClient.v1_lights.rename(hueEntityWrapper.entity.id, expectedName)
-                println(" - ✔ CORRECTED")
-            }
-
-            is IncorrectGroup -> {
-                print("Light ${definition.uid()} (${definition.name}) is incorrect - $status")
-                System.out.flush()
-                val hueLightId = hueEntityWrapper.entity.id
-                val lightV2 = hue.findLightByV1Id(hueLightId)
-                val deviceV2 = hue.findDeviceByServiceReference(lightV2.asReference())
-                status.unwantedInRooms
-                    .map { name -> hue.findRoom(name) }
-                    .forEach { hue.apiClient.rooms.removeChild(it, deviceV2.asReference()) }
-                status.missingInRooms
-                    .map { name -> hue.findRoom(name) }
-                    .forEach { hue.apiClient.rooms.addChild(it, deviceV2.asReference()) }
-                status.unwantedInZones
-                    .map { name -> hue.findZone(name) }
-                    .forEach { hue.apiClient.zones.removeChild(it, lightV2.asReference()) }
-                status.missingInZones
-                    .map { name -> hue.findZone(name) }
-                    .forEach { hue.apiClient.zones.addChild(it, lightV2.asReference()) }
-                println(" - ✔ CORRECTED")
+        status.expectedName?.let { expectedName ->
+            print("Light ≪${definition.uid()}≫ (${definition.name}) is incorrect - expected name ≪$expectedName≫, actual ≪${hueEntityWrapper.entity.name}≫")
+            System.out.flush()
+            hue.apiClient.v1_lights.rename(hueEntityWrapper.entity.id, expectedName)
+            println(" - ✔ CORRECTED")
+        }
+        for ((group, child, shouldBeMember) in status.membershipChanges) {
+            val members = desiredMembers.getOrPut(group) { group.children.toMutableSet() }
+            if (shouldBeMember) {
+                members.add(child)
+            } else {
+                members.remove(child)
             }
         }
-
     }
 
     override fun onCorrect(definition: LightDefinition, hueEntityWrapper: HueEntityWrapper<LightV1>) {
@@ -72,41 +80,25 @@ class LightV1ComparisonApplier(private val hue: HueSystemClient) :
         definition: LightDefinition,
         hueEntityWrapper: HueEntityWrapper<LightV1>
     ): LightStatus? {
-        val expectedName = getExpectedName(definition.name, hueEntityWrapper.entity)
-        if (expectedName != hueEntityWrapper.entity.name) {
-            return IncorrectName(expectedName)
-        }
-
-        compareGroups(hueEntityWrapper.entity, definition.rooms, definition.zones)?.let {
-            return it
-        }
-
-        return null
+        val light = hueEntityWrapper.entity
+        val expectedName = getExpectedName(definition.name, light).takeIf { it != light.name }
+        val lightRef = hue.findLightByV1Id(light.id).asReference()
+        val deviceRef = hue.findDeviceByServiceReference(lightRef).asReference()
+        val membershipChanges =
+            compareMembership(hue.rooms(), definition.rooms.map(hue::findRoom).toSet(), deviceRef) +
+            compareMembership(hue.zones(), definition.zones.map(hue::findZone).toSet(), lightRef)
+        return LightStatus(expectedName, membershipChanges)
+            .takeIf { expectedName != null || membershipChanges.isNotEmpty() }
     }
 
-    private fun compareGroups(
-        light: LightV1,
-        expectedRooms: Collection<ConfiguredGroupReference>,
-        expectedZones: Collection<ConfiguredGroupReference>
-    ): IncorrectGroup? {
-        val hueLightId = light.id
-        val lightV2 = hue.findLightByV1Id(hueLightId)
-        val deviceV2 = hue.findDeviceByServiceReference(lightV2.asReference())
-        val roomsContaining = hue.rooms()
-            .filter { deviceV2.asReference() in it.children }
-            .map { it.metadata.name.parseConfiguredGroupReference() }
-            .toSet()
-        val zonesContaining = hue.zones()
-            .filter { lightV2.asReference() in it.children }
-            .map { it.metadata.name.parseConfiguredGroupReference() }
-            .toSet()
-
-        return IncorrectGroup(
-            unwantedInRooms = roomsContaining - expectedRooms.toSet(),
-            missingInRooms = expectedRooms - roomsContaining.toSet(),
-            unwantedInZones = zonesContaining - expectedZones.toSet(),
-            missingInZones = expectedZones - zonesContaining.toSet(),
-        ).nullIfEmpty()
+    private fun compareMembership(
+        groups: Collection<Group>,
+        expectedGroups: Set<Group>,
+        child: Reference
+    ): List<GroupMembershipChange> = groups.mapNotNull { group ->
+        val shouldBeMember = group in expectedGroups
+        if (shouldBeMember == (child in group.children)) null
+        else GroupMembershipChange(group, child, shouldBeMember)
     }
 
     private fun getExpectedName(name: String, light: LightV1): String {
@@ -122,19 +114,9 @@ class LightV1ComparisonApplier(private val hue: HueSystemClient) :
     }
 }
 
-sealed interface LightStatus : Status
+data class LightStatus(
+    val expectedName: String?,
+    val membershipChanges: List<GroupMembershipChange>
+) : Status
 
-data class IncorrectName(val expectedName: String) : LightStatus
-data class IncorrectGroup(
-    val unwantedInRooms: Collection<ConfiguredGroupReference>,
-    val missingInRooms: Collection<ConfiguredGroupReference>,
-    val unwantedInZones: Collection<ConfiguredGroupReference>,
-    val missingInZones: Collection<ConfiguredGroupReference>,
-) : LightStatus {
-    fun nullIfEmpty() = if (
-        unwantedInRooms.isNotEmpty() ||
-        missingInRooms.isNotEmpty() ||
-        unwantedInZones.isNotEmpty() ||
-        missingInZones.isNotEmpty()
-    ) this else null
-}
+data class GroupMembershipChange(val group: Group, val child: Reference, val shouldBeMember: Boolean)

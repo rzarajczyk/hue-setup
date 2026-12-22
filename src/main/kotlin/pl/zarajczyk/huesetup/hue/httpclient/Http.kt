@@ -1,5 +1,6 @@
 package pl.zarajczyk.huesetup.hue.httpclient
 
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.GeneralSecurityException
@@ -14,39 +15,39 @@ import javax.net.ssl.*
  * Thank you!
  */
 object Http {
+    private const val CONNECT_TIMEOUT_MS = 5_000
+    private const val READ_TIMEOUT_MS = 10_000
+
     fun request(url: URL, body: String?, method: String, headers: Map<String, String> = emptyMap()): String {
         val connection: HttpURLConnection = if (url.protocol.equals("https")) {
             TrustEverythingManager.createAllTrustedConnection(url)
         } else {
             url.openConnection() as HttpURLConnection
         }
-        connection.doOutput = true
-        connection.requestMethod = method
-        connection.setRequestProperty("Host", connection.url.host)
-        headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
-        if (body != null) {
-            connection.outputStream.bufferedWriter().use { writer ->
-                writer.write(body)
-                writer.flush()
-            }
-        }
-        connection.connect()
         try {
-            return connection.inputStream.bufferedReader().use { reader ->
-                reader.readText()
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.requestMethod = method
+            connection.setRequestProperty("Host", connection.url.host)
+            headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
+            if (body != null) {
+                connection.doOutput = true
+                connection.outputStream.bufferedWriter().use { it.write(body) }
             }
-        } catch (e: Exception) {
-            val error = try {
-                connection.errorStream.bufferedReader().use { it.readText() }
-            } catch (e1: Exception) {
-                "Unable to get error: ${e1.message}"
+
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw HttpStatusException(status)
             }
-            throw RuntimeException("HTTP Request ≪$method $url≫ ${body?.let { "(with body ≪$it≫)" }} returned error: $error", e)
+            return connection.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            connection.disconnect()
         }
     }
 
 }
 
+internal class HttpStatusException(val status: Int) : IOException("HTTP $status")
 
 class TrustEverythingManager : X509TrustManager {
     override fun getAcceptedIssuers() = arrayOf<X509Certificate>()

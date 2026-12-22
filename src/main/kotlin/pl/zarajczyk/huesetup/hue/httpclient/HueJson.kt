@@ -21,24 +21,16 @@ class HueJson {
     fun serialize(v: Any): String = json.serialize(v)
 
     @Throws(HueErrorResponse::class)
-    fun <T : Any> v1Deserialize(v: String, klass: KClass<T>): T = try {
+    fun <T : Any> v1Deserialize(v: String, klass: KClass<T>): T {
         val parsed = json.read(v)
         json.tryDeserialize<BridgeErrorResponse>(parsed)?.let {
             throw HueErrorResponse(it.value.map { it.error })
         }
-        json.deserialize(parsed, klass)
-    } catch (e: Exception) {
-        println("Exception trying to deserialize JSON: $v")
-        throw e
+        return json.deserialize(parsed, klass)
     }
 
-    fun <T : Any> v2Deserialize(v: String, klass: KClass<T>): T = try {
-        val parsed = json.read(v)
-        json.deserialize(parsed, klass)
-    } catch (e: Exception) {
-        println("Exception trying to deserialize JSON: $v")
-        throw e
-    }
+    fun <T : Any> v2Deserialize(v: String, klass: KClass<T>): T =
+        json.deserialize(json.read(v), klass)
 }
 class HueErrorResponse(val details: List<HueError>) :
     RuntimeException("Hue error: ${details.joinToString(";") { it.toString() }}")
